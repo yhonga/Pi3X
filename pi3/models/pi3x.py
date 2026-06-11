@@ -213,6 +213,7 @@ class Pi3X(nn.Module, PyTorchModelHubMixin):
         mask_add_depth=None,
         mask_add_ray=None,
         mask_add_pose=None,
+        low_memory=False,
     ):
         """
         Forward pass with optional multimodal conditions.
@@ -240,6 +241,7 @@ class Pi3X(nn.Module, PyTorchModelHubMixin):
                 Shape: (B, N, N).
                 Note: Requires at least two frames to be True to establish a meaningful
                 coordinate system (absolute pose for a single frame provides no relative constraint).
+            low_memory (bool): Enable memory-saving techniques for GPUs with ≤8GB VRAM.
 
         Returns:
             dict: Model outputs containing 'points', 'conf', etc.
@@ -249,31 +251,50 @@ class Pi3X(nn.Module, PyTorchModelHubMixin):
         B, N, _, H, W = imgs.shape
         patch_h, patch_w = H // 14, W // 14
 
+        # Ensure encoder is on the correct device (may have been offloaded previously)
+        if low_memory and torch.cuda.is_available():
+            img_device = imgs.device
+            if next(self.encoder.parameters()).device != img_device:
+                self.encoder.to(img_device)
+                if self.use_multimodal and hasattr(self, 'depth_encoder'):
+                    self.depth_encoder.to(img_device)
+
         # encode
         hidden, poses_, use_depth_mask, use_pose_mask, norm_factor = self.encode(
-            imgs, 
-            with_prior=with_prior, 
-            depths=depths, 
-            intrinsics=intrinsics, 
-            poses=poses, 
+            imgs,
+            with_prior=with_prior,
+            depths=depths,
+            intrinsics=intrinsics,
+            poses=poses,
             rays=rays,
             mask_add_depth=mask_add_depth,
             mask_add_ray=mask_add_ray,
             mask_add_pose=mask_add_pose,
+            low_memory=low_memory,
         )
         hidden = hidden.reshape(B, N, -1, self.dec_embed_dim)
 
+        # CPU-offload encoder after encoding (saves ~0.6GB)
+        if low_memory and torch.cuda.is_available():
+            self.encoder.cpu()
+            if self.use_multimodal and hasattr(self, 'depth_encoder'):
+                self.depth_encoder.cpu()
+            torch.cuda.empty_cache()
+
         # decode
-        hidden, pos = self.decode(hidden, N, H, W, poses_, use_pose_mask)
+        hidden, pos = self.decode(hidden, N, H, W, poses_, use_pose_mask, low_memory=low_memory)
 
         # # head
-        outputs = self.forward_head(hidden, pos, B, N, H, W, patch_h, patch_w)
+        outputs = self.forward_head(hidden, pos, B, N, H, W, patch_h, patch_w, low_memory=low_memory)
+
+        # NOTE: encoder remains on CPU after forward — it will be moved back
+        # to GPU at the start of the next forward() call if needed.
 
         return outputs
     
     def encode(
-        self, 
-        imgs, 
+        self,
+        imgs,
         with_prior=True,
         depths=None,
         rays=None,
@@ -282,13 +303,26 @@ class Pi3X(nn.Module, PyTorchModelHubMixin):
         mask_add_depth=None,
         mask_add_ray=None,
         mask_add_pose=None,
+        low_memory=False,
     ):
         B, N, _, H, W = imgs.shape
         device = imgs.device
 
-        # encode by dinov2
-        imgs = imgs.reshape(B*N, _, H, W)
-        hidden = self.encoder(imgs, is_training=True)["x_norm_patchtokens"]
+        # encode by dinov2 — optionally process frames one-at-a-time to save memory
+        imgs_flat = imgs.reshape(B*N, _, H, W)
+
+        if low_memory and B*N > 1:
+            # Encode frames one at a time to reduce peak encoder memory
+            hidden_chunks = []
+            encoder_chunk_size = 2  # process 2 frames at a time through the encoder
+            for start in range(0, B*N, encoder_chunk_size):
+                end = min(start + encoder_chunk_size, B*N)
+                chunk = self.encoder(imgs_flat[start:end], is_training=True)["x_norm_patchtokens"]
+                hidden_chunks.append(chunk)
+            hidden = torch.cat(hidden_chunks, dim=0)
+            del hidden_chunks, chunk
+        else:
+            hidden = self.encoder(imgs_flat, is_training=True)["x_norm_patchtokens"]
 
         if self.use_multimodal:
             with torch.amp.autocast(device_type='cuda', enabled=False):
@@ -393,42 +427,63 @@ class Pi3X(nn.Module, PyTorchModelHubMixin):
             return [torch.cat(parts, dim=0) for parts in outputs]
         return torch.cat(outputs, dim=0)
 
-    def forward_head(self, hidden, pos, B, N, H, W, patch_h, patch_w):
+    def forward_head(self, hidden, pos, B, N, H, W, patch_h, patch_w, low_memory=False):
         device = hidden.device
         hw = patch_h*patch_w+self.patch_start_idx
+        conv_chunk_size = 1 if low_memory else 64
 
-        # decode point
+        # Run all 4 transformer decoders first (they share `hidden` as input),
+        # then free `hidden` before the memory-intensive ConvHead upsampling.
         ret_point = self.point_decoder(hidden, xpos=pos)
-
-        # decode camera
         ret_camera = self.camera_decoder(hidden, xpos=pos)
-
-        # decode metric
         pos_hw = pos.reshape(B, N*hw, -1)
         ret_metric = self.metric_decoder(self.metric_token.repeat(B, 1, 1), hidden.reshape(B, N*hw, -1), xpos=pos_hw[:, 0:1], ypos=pos_hw)
-
-        # decode conf
         ret_conf = self.conf_decoder(hidden, xpos=pos)
 
+        # Free the large decoder output now that all heads have consumed it
+        del hidden
+        if low_memory and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
         with torch.amp.autocast(device_type='cuda', enabled=False):
+            # -- Point head --
             point_feat = ret_point[:, self.patch_start_idx:].float()
-            xy, z = self._chunked_conv_head(self.point_head, point_feat, patch_h, patch_w)
+            del ret_point
+            xy, z = self._chunked_conv_head(self.point_head, point_feat, patch_h, patch_w, chunk_size=conv_chunk_size)
             del point_feat
+            if low_memory and torch.cuda.is_available():
+                torch.cuda.empty_cache()
             xy = xy.permute(0, 2, 3, 1).reshape(B, N, H, W, -1)
             z = z.permute(0, 2, 3, 1).reshape(B, N, H, W, -1)
 
             z = torch.exp(z.clamp(max=15.0))
             local_points = torch.cat([xy * z, z], dim=-1)
             rays = F.normalize(torch.cat([xy, torch.ones_like(z)], dim=-1), dim=-1)
+            del xy, z
+            if low_memory and torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
-            camera_poses = self.camera_head(ret_camera[:, self.patch_start_idx:].float(), patch_h, patch_w).reshape(B, N, 4, 4)
+            # -- Camera head --
+            camera_feat = ret_camera[:, self.patch_start_idx:].float()
+            del ret_camera
+            camera_poses = self.camera_head(camera_feat, patch_h, patch_w).reshape(B, N, 4, 4)
+            del camera_feat
+            if low_memory and torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
+            # -- Metric head --
             metric = self.metric_head(ret_metric.float()).reshape(B).exp()
+            del ret_metric
+            if low_memory and torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
-            # conf
+            # -- Conf head --
             conf_feat = ret_conf[:, self.patch_start_idx:].float()
-            conf = self._chunked_conv_head(self.conf_head, conf_feat, patch_h, patch_w)[0]
+            del ret_conf
+            conf = self._chunked_conv_head(self.conf_head, conf_feat, patch_h, patch_w, chunk_size=conv_chunk_size)[0]
             del conf_feat
+            if low_memory and torch.cuda.is_available():
+                torch.cuda.empty_cache()
             conf = conf.permute(0, 2, 3, 1).reshape(B, N, H, W, -1)
 
             # points
@@ -445,12 +500,12 @@ class Pi3X(nn.Module, PyTorchModelHubMixin):
             local_points=local_points,
             rays=rays,
             conf=conf,
-            camera_poses=camera_poses,  
+            camera_poses=camera_poses,
             metric=metric,
         )
 
 
-    def decode(self, hidden, N, H, W, poses, use_pose_mask):
+    def decode(self, hidden, N, H, W, poses, use_pose_mask, low_memory=False):
         device = hidden.device
 
         if len(hidden.shape) == 4:
@@ -483,24 +538,33 @@ class Pi3X(nn.Module, PyTorchModelHubMixin):
                 token_interaction_mask = token_interaction_mask.repeat_interleave(hw - self.patch_start_idx, dim=2)
                 pose_inject_mask = token_interaction_mask[:, None]
 
+        # Determine attention chunk size for inter-frame blocks.
+        # Inter-frame attention is O((N*hw)²); chunking queries cuts peak memory
+        # dramatically while producing identical results.
+        inter_frame_chunk_size = 4096 if low_memory else None
+
         for i in range(len(self.decoder)):
             blk = self.decoder[i]
 
             if i % 2 == 0:
+                # intra-frame: each frame's tokens attend to themselves — no chunking needed
                 pos = pos.reshape(B*N, hw, -1)
                 hidden = hidden.reshape(B*N, hw, -1)
+                attn_chunk = None
             else:
+                # inter-frame: ALL tokens attend to ALL tokens — apply chunking if low_memory
                 pos = pos.reshape(B, N*hw, -1)
                 hidden = hidden.reshape(B, N*hw, -1)
+                attn_chunk = inter_frame_chunk_size
 
-            hidden = blk(hidden, xpos=pos)
+            hidden = blk(hidden, xpos=pos, chunk_size=attn_chunk)
 
             if self.use_multimodal:
                 if i in [1, 9, 17, 25, 33] and use_pose_mask.sum() > 0:
                     hidden = hidden.reshape(B, N, -1, 1024)
                     poses_feat = self.pose_inject_blk[pose_inject_blk_idx](hidden[..., self.patch_start_idx:, :].reshape(B, N*(hw-self.patch_start_idx), -1), poses, H, W, H//14, W//14, attn_mask=pose_inject_mask).reshape(B, N, -1, 1024)
                     hidden[..., self.patch_start_idx:, :] += poses_feat * use_pose_mask.view(B, N, 1, 1)
-                    
+
                     hidden = hidden.reshape(B, N*hw, -1)
                     pose_inject_blk_idx += 1
 

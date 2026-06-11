@@ -322,7 +322,7 @@ class MemEffAttentionRope(AttentionRope):
 
     
 class FlashAttentionRope(AttentionRope):
-    def forward(self, x: Tensor, attn_bias=None, xpos=None) -> Tensor:
+    def forward(self, x: Tensor, attn_bias=None, xpos=None, chunk_size=None) -> Tensor:
         B, N, C = x.shape
         qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, C // self.num_heads).transpose(1, 3)
 
@@ -334,12 +334,29 @@ class FlashAttentionRope(AttentionRope):
             q = self.rope(q, xpos)
             k = self.rope(k, xpos)
 
-        if q.dtype == torch.bfloat16:
-            with nn.attention.sdpa_kernel(SDPBackend.FLASH_ATTENTION):
-                x = scaled_dot_product_attention(q, k, v)
+        # Chunked query processing for memory-constrained scenarios.
+        # Splits queries along the sequence dimension so the attention
+        # computation uses O(chunk_size * N) memory instead of O(N^2).
+        if chunk_size is not None and N > chunk_size:
+            out_chunks = []
+            for i in range(0, N, chunk_size):
+                q_chunk = q[:, :, i:i+chunk_size]
+                if q.dtype == torch.bfloat16:
+                    with nn.attention.sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+                        o_chunk = scaled_dot_product_attention(q_chunk.contiguous(), k.contiguous(), v.contiguous())
+                else:
+                    with nn.attention.sdpa_kernel([SDPBackend.MATH, SDPBackend.EFFICIENT_ATTENTION]):
+                        o_chunk = scaled_dot_product_attention(q_chunk.contiguous(), k.contiguous(), v.contiguous())
+                out_chunks.append(o_chunk)
+            x = torch.cat(out_chunks, dim=2)
+            del out_chunks, q_chunk, o_chunk
         else:
-            with nn.attention.sdpa_kernel([SDPBackend.MATH, SDPBackend.EFFICIENT_ATTENTION]):
-                x = scaled_dot_product_attention(q, k, v)
+            if q.dtype == torch.bfloat16:
+                with nn.attention.sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+                    x = scaled_dot_product_attention(q, k, v)
+            else:
+                with nn.attention.sdpa_kernel([SDPBackend.MATH, SDPBackend.EFFICIENT_ATTENTION]):
+                    x = scaled_dot_product_attention(q, k, v)
 
         x = x.transpose(1, 2).reshape([B, N, C])
 

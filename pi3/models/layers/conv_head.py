@@ -128,6 +128,8 @@ class ConvHead(nn.Module):
         
         # Upsample stage
         # (patch_h, patch_w) -> (patch_h * 2, patch_w * 2) -> (patch_h * 4, patch_w * 4) -> (patch_h * 8, patch_w * 8)
+        # Skip checkpoint during inference — it provides no benefit without backward and wastes memory
+        use_ckpt = torch.is_grad_enabled()
         for i, block in enumerate(self.upsample_blocks):
             # UV coordinates is for awareness of image aspect ratio
             if self.using_uv:
@@ -135,8 +137,11 @@ class ConvHead(nn.Module):
                 uv = uv.permute(2, 0, 1).unsqueeze(0).expand(x.shape[0], -1, -1, -1)
                 x = torch.cat([x, uv], dim=1)
             for layer in block:
-                x = torch.utils.checkpoint.checkpoint(layer, x, use_reentrant=False)
-        
+                if use_ckpt:
+                    x = torch.utils.checkpoint.checkpoint(layer, x, use_reentrant=False)
+                else:
+                    x = layer(x)
+
         # (patch_h * 8, patch_w * 8) -> (img_h, img_w)
         x = F.interpolate(x, (img_h, img_w), mode="bilinear", align_corners=False)
         if self.using_uv:
@@ -145,8 +150,8 @@ class ConvHead(nn.Module):
             x = torch.cat([x, uv], dim=1)
 
         if isinstance(self.output_block, nn.ModuleList):
-            output = [torch.utils.checkpoint.checkpoint(block, x, use_reentrant=False) for block in self.output_block]
+            output = [block(x) if not use_ckpt else torch.utils.checkpoint.checkpoint(block, x, use_reentrant=False) for block in self.output_block]
         else:
-            output = torch.utils.checkpoint.checkpoint(self.output_block, x, use_reentrant=False)
-        
+            output = self.output_block(x) if not use_ckpt else torch.utils.checkpoint.checkpoint(self.output_block, x, use_reentrant=False)
+
         return output

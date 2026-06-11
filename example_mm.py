@@ -2,6 +2,11 @@ import torch
 import argparse
 import numpy as np
 import os
+
+# Reduce CUDA memory fragmentation — critical for GPUs with ≤8GB VRAM
+if 'PYTORCH_CUDA_ALLOC_CONF' not in os.environ:
+    os.environ['PYTORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True'
+
 from pi3.utils.basic import load_multimodal_data, write_ply
 from pi3.utils.geometry import depth_normal_edge, recover_intrinsic_from_rays_d
 from pi3.models.pi3x import Pi3X
@@ -25,7 +30,12 @@ if __name__ == '__main__':
                         help="Path to the model checkpoint file. Default: None")
     parser.add_argument("--device", type=str, default='cuda',
                         help="Device to run inference on ('cuda' or 'cpu'). Default: 'cuda'")
-                        
+    parser.add_argument("--low_memory", action='store_true', default=False,
+                        help="Enable memory-saving optimizations for GPUs with limited VRAM (e.g., 6-8GB). "
+                             "Trades speed for memory; output quality is unaffected.")
+    parser.add_argument("--dtype", type=str, default='auto',
+                        help="Data type for autocast ('fp16', 'bf16', or 'auto'). Default: 'auto' (fp16 for ≤8GB GPUs).")
+
     args = parser.parse_args()
     if args.interval < 0:
         args.interval = 10 if args.data_path.endswith('.mp4') else 1
@@ -105,13 +115,30 @@ if __name__ == '__main__':
 
     # 3. Infer
     print("Running model inference...")
-    dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
-    
+    if args.dtype == 'auto':
+        # fp16 is safer for memory-constrained GPUs (≤8GB).
+        # bf16 requires compute capability ≥ 8.0; on Turing (7.5) it falls back to fp32 internally.
+        gpu_mem_gb = torch.cuda.get_device_properties(device).total_memory / 1e9
+        dtype = torch.float16 if gpu_mem_gb <= 8 else (
+            torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+        )
+    elif args.dtype == 'fp16':
+        dtype = torch.float16
+    elif args.dtype == 'bf16':
+        dtype = torch.bfloat16
+    else:
+        raise ValueError(f"Unknown dtype: {args.dtype}. Use 'fp16', 'bf16', or 'auto'.")
+    print(f"Using dtype: {dtype}")
+
+    if args.low_memory:
+        print("Low memory mode enabled: trading speed for reduced VRAM usage.")
+
     with torch.no_grad():
         with torch.amp.autocast('cuda', dtype=dtype):
             res = model(
-                imgs=imgs, 
-                **conditions
+                imgs=imgs,
+                **conditions,
+                low_memory=args.low_memory,
             )
 
     # 3.5 Recover intrinsic from rays_d

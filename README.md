@@ -89,7 +89,8 @@ If the automatic download from Hugging Face is slow, you can download the model 
 ```bash
 # Run with the default example video
 # python example.py    # Inference with Pi3 (Original)
-python example_mm.py   # [New] Inference with Pi3X (Recommended)
+# python example_mm.py   # [New] Inference with Pi3X (Recommended)
+python example_mm.py --low_memory   # [New] Inference with Pi3X (Recommended)
 
 # Run on your own data (image folder or .mp4 file)
 # python example.py --data_path <path/to/data>     # Pi3
