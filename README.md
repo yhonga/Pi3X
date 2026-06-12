@@ -46,41 +46,49 @@
     </p>
 </div>
 
+<br />
+
+基于 \[<https://github.com/yyfz/Pi3>] 修改，遵循原许可证
 
 ## 📣 Updates
-* **[December 28, 2025]** 🚀 **Pi3X Released!** We have upgraded the model to **Pi3X**. This improved version eliminates grid artifacts (smoother point clouds), offers more precise confidence scoring, supports **conditional injection** (camera pose, intrinsics, depth), and enables **approximate metric scale** reconstruction.
-* **[September 3, 2025]** ⭐️ Training code is updated! See [`training`](https://github.com/yyfz/Pi3/tree/training) branch for details.
-* **[July 29, 2025]** 📈 Evaluation code is released! See [`evaluation`](https://github.com/yyfz/Pi3/tree/evaluation) branch for details.
-* **[July 16, 2025]** 🚀 Hugging Face Demo and inference code are released!
 
+- **\[December 28, 2025]** 🚀 **Pi3X Released!** We have upgraded the model to **Pi3X**. This improved version eliminates grid artifacts (smoother point clouds), offers more precise confidence scoring, supports **conditional injection** (camera pose, intrinsics, depth), and enables **approximate metric scale** reconstruction.
+- **\[September 3, 2025]** ⭐️ Training code is updated! See [`training`](https://github.com/yyfz/Pi3/tree/training) branch for details.
+- **\[July 29, 2025]** 📈 Evaluation code is released! See [`evaluation`](https://github.com/yyfz/Pi3/tree/evaluation) branch for details.
+- **\[July 16, 2025]** 🚀 Hugging Face Demo and inference code are released!
 
 ## ✨ Overview
+
 We introduce $\pi^3$, a novel feed-forward neural network that revolutionizes visual geometry reconstruction by **eliminating the need for a fixed reference view**. Traditional methods, which rely on a designated reference frame, are often prone to instability and failure if the reference is suboptimal.
 
-In contrast, $\pi^3$ employs a fully **permutation-equivariant** architecture. This allows it to directly predict affine-invariant camera poses and scale-invariant local point maps from an unordered set of images, breaking free from the constraints of a reference frame. This design makes our model inherently **robust to input orderi
+In contrast, $\pi^3$ employs a fully **permutation-equivariant** architecture. This allows it to directly predict affine-invariant camera poses and scale-invariant local point maps from an unordered set of images, breaking free from the constraints of a reference frame. This design makes our model inherently \*\*robust to input orderi
 
 A key emergent property of our simple, bias-free design is the learning of a dense and structured latent representation of the camera pose manifold. Without complex priors or training schemes, $\pi^3$ achieves **state-of-the-art performance** 🏆 on a wide range of tasks, including camera pose estimation, monocular/video depth estimation, and dense point map estimation.
 
 ### Introducing Pi3X (Engineering Update)
+
 Building upon the original framework, we present **Pi3X**, an enhanced version focused on flexibility and reconstruction quality:
-* **Smoother Reconstruction:** We replaced the original output head with a **Convolutional Head**, significantly reducing grid-like artifacts and producing much smoother point clouds.
-* **Flexible Conditioning:** Pi3X supports the optional injection of **camera poses, intrinsics, and depth**. This allows for more controlled reconstruction when partial priors are available.
-* **Reliable Confidence:** We improved how confidence is learned. Instead of approximating a binary mask, the model now predicts continuous quality levels, making the confidence scores significantly more reliable for filtering noise.
-* **Metric Scale:** The model now supports **metric scale reconstruction** (approximate), moving beyond purely scale-invariant predictions.
+
+- **Smoother Reconstruction:** We replaced the original output head with a **Convolutional Head**, significantly reducing grid-like artifacts and producing much smoother point clouds.
+- **Flexible Conditioning:** Pi3X supports the optional injection of **camera poses, intrinsics, and depth**. This allows for more controlled reconstruction when partial priors are available.
+- **Reliable Confidence:** We improved how confidence is learned. Instead of approximating a binary mask, the model now predicts continuous quality levels, making the confidence scores significantly more reliable for filtering noise.
+- **Metric Scale:** The model now supports **metric scale reconstruction** (approximate), moving beyond purely scale-invariant predictions.
 
 Overall, Pi3X offers slightly better reconstruction quality than the original $\pi^3$ while supporting a wider range of modal inputs.
 
 ## 🚀 Quick Start
 
 ### 1. Clone & Install Dependencies
+
 First, clone the repository and install the required packages.
+
 ```bash
 git clone https://github.com/yyfz/Pi3.git
 cd Pi3
 pip install -r requirements.txt
 ```
 
-### 2\. Run Inference from Command Line
+### 2. Run Inference from Command Line
 
 Try our example inference script. You can run it on a directory of images or a video file.
 
@@ -90,7 +98,7 @@ If the automatic download from Hugging Face is slow, you can download the model 
 # Run with the default example video
 # python example.py    # Inference with Pi3 (Original)
 # python example_mm.py   # [New] Inference with Pi3X (Recommended)
-python example_mm.py --low_memory   # [New] Inference with Pi3X (Recommended)
+python example_mm.py --low_memory  # [New] Inference with Pi3X (Recommended)
 
 # Run on your own data (image folder or .mp4 file)
 # python example.py --data_path <path/to/data>     # Pi3
@@ -98,10 +106,12 @@ python example_mm.py --data_path <path/to/data>    # Pi3X
 ```
 
 ### Advanced: Multimodal Conditioning (Pi3X Only)
-To utilize additional input modalities (e.g., camera poses, intrinsics, or depth), please refer to example_mm.py for specific data formatting details.
+
+To utilize additional input modalities (e.g., camera poses, intrinsics, or depth), please refer to example\_mm.py for specific data formatting details.
 
 Below is an example comparing reconstruction with and without condition injection. You can compare the resulting point clouds to observe the improvements brought by multimodal inputs.
-``` bash
+
+```bash
 # 1. Inference WITH conditioning (poses, intrinsics, etc.)
 python example_mm.py --data_path examples/room/rgb --conditions_path examples/room/condition.npz --save_path examples/room_with_conditions.ply
 
@@ -111,13 +121,23 @@ python example_mm.py --data_path examples/room/rgb --save_path examples/room_no_
 
 **Optional Arguments:**
 
-  * `--data_path`: Path to the input image directory or a video file. (Default: `examples/skating.mp4`)
-  * `--save_path`: Path to save the output `.ply` point cloud. (Default: `examples/result.ply`)
-  * `--interval`: Frame sampling interval. (Default: `1` for images, `10` for video)
-  * `--ckpt`: Path to a custom model checkpoint file.
-  * `--device`: Device to run inference on. (Default: `cuda`)
+- `--data_path`: Path to the input image directory or a video file. (Default: `examples/skating.mp4`)
+- `--save_path`: Path to save the output `.ply` point cloud. (Default: `examples/result.ply`)
+- `--interval`: Frame sampling interval. (Default: `1` for images, `10` for video)
+- `--ckpt`: Path to a custom model checkpoint file.
+- `--device`: Device to run inference on. (Default: `cuda`)
 
-### 3\. Run with Gradio Demo
+### 2.1. view ply
+
+```Shell
+# 1. 查看默认文件 examples/result.ply
+python visualization/view_ply.py
+
+# 2. 查看指定的 PLY 文件
+python visualization/view_ply.py path/to/your.ply
+```
+
+### 3. Run with Gradio Demo
 
 You can also launch a local Gradio demo for an interactive experience.
 
@@ -129,19 +149,18 @@ pip install -r requirements_demo.txt
 python demo_gradio.py
 ```
 
-
 ## 🛠️ Detailed Usage
 
 ### Model Input & Output
 
 The model takes a tensor of images and outputs a dictionary containing the reconstructed geometry.
 
-  * **Input**: A `torch.Tensor` of shape $B \times N \times 3 \times H \times W$ with pixel values in the range `[0, 1]`.
-  * **Output**: A `dict` with the following keys:
-      * `points`: Global point cloud unprojected by `local points` and `camerae_poses` (`torch.Tensor`, $B \times N \times H \times W \times 3$).
-      * `local_points`: Per-view local point maps (`torch.Tensor`,  $B \times N \times H \times W \times 3$).
-      * `conf`: Confidence scores for local points (Raw confidence logits. Apply `torch.sigmoid()` to obtain probabilities in `[0, 1]`, higher is better) (`torch.Tensor`,  $B \times N \times H \times W \times 1$).
-      * `camera_poses`: Camera-to-world transformation matrices (`4x4` in OpenCV format) (`torch.Tensor`,  $B \times N \times 4 \times 4$).
+- **Input**: A `torch.Tensor` of shape $B \times N \times 3 \times H \times W$ with pixel values in the range `[0, 1]`.
+- **Output**: A `dict` with the following keys:
+  - `points`: Global point cloud unprojected by `local points` and `camerae_poses` (`torch.Tensor`, $B \times N \times H \times W \times 3$).
+  - `local_points`: Per-view local point maps (`torch.Tensor`,  $B \times N \times H \times W \times 3$).
+  - `conf`: Confidence scores for local points (Raw confidence logits. Apply `torch.sigmoid()` to obtain probabilities in `[0, 1]`, higher is better) (`torch.Tensor`,  $B \times N \times H \times W \times 1$).
+  - `camera_poses`: Camera-to-world transformation matrices (`4x4` in OpenCV format) (`torch.Tensor`,  $B \times N \times 4 \times 4$).
 
 ### Example Code Snippet
 
@@ -179,15 +198,13 @@ print("Reconstruction complete!")
 # Access outputs: results['points'], results['camera_poses'] and results['local_points'].
 ```
 
-
 ## 🙏 Acknowledgements
 
 Our work builds upon several fantastic open-source projects. We'd like to express our gratitude to the authors of:
 
-  * [DUSt3R](https://github.com/naver/dust3r)
-  * [CUT3R](https://github.com/CUT3R/CUT3R)
-  * [VGGT](https://github.com/facebookresearch/vggt)
-
+- [DUSt3R](https://github.com/naver/dust3r)
+- [CUT3R](https://github.com/CUT3R/CUT3R)
+- [VGGT](https://github.com/facebookresearch/vggt)
 
 ## 📜 Citation
 
@@ -202,15 +219,13 @@ If you find our work useful, please consider citing:
 }
 ```
 
-
-
-
 ## 📄 License
+
 This project adopts a dual-licensing strategy:
 
-| Component | License | Commercial Use |
-| :--- | :--- | :--- |
-| **Code** (Scripts, Tools, Logic) | [BSD 3-Clause](LICENSE) | **Permitted** |
+| Component                                | License                                                         | Commercial Use              |
+| :--------------------------------------- | :-------------------------------------------------------------- | :-------------------------- |
+| **Code** (Scripts, Tools, Logic)         | [BSD 3-Clause](LICENSE)                                         | **Permitted**               |
 | **Model Weights** (Pi3 and Pi3X Weights) | [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) | **Strictly Non-Commercial** |
 
 **Note on Model Weights:** Due to the nature of the training datasets, the model weights are restricted to non-commercial research and educational purposes only. Redistribution of the weights must maintain this restriction.
